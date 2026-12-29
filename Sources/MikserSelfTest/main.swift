@@ -109,6 +109,7 @@ gainSuite(h)
 settingsSuite(h)
 modelSuite(h)
 reviewFixSuite(h)
+routingSuite(h)
 hardeningSuite(h)
 
 h.finish()

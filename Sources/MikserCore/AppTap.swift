@@ -16,6 +16,7 @@ public enum TapError: Error, CustomStringConvertible {
 
 /// State shared between the control side and the HAL IO thread. Every field is an atomic read and
 /// written with relaxed ordering: each value stands on its own, there is no cross-field invariant.
+/// The routing fields belong together, but they are written once, before the IO proc starts.
 struct TapSharedState: ~Copyable {
     let target = Atomic<Float>(1)
     let current = Atomic<Float>(1)
@@ -27,6 +28,11 @@ struct TapSharedState: ~Copyable {
     let firstCallback = Atomic<UInt64>(0)
     let lastSignal = Atomic<UInt64>(0)
     let targetChanged = Atomic<UInt64>(0)
+    /// Routing. No tap buffers until activation has found them, which renders silence.
+    let tapFirst = Atomic<Int>(0)
+    let tapCount = Atomic<Int>(0)
+    let leftChannel = Atomic<Int>(0)
+    let rightChannel = Atomic<Int>(1)
 }
 
 /// The HAL IO callback: a C function with no closure context, so nothing is retained, released or
@@ -139,16 +145,21 @@ public final class AppTap {
         aggregateID = aggregate
 
         // The aggregate can take a moment to publish its streams; bounded wait, never a periodic timer.
+        // Ready means its output has a format and its inputs are complete enough to find the tap in them.
         var ready = false
+        var tapInput: GainMath.TapInput?
         for _ in 0..<20 {
             if HAL.isAlive(aggregateID),
                HAL.readASBD(aggregateID, kAudioDevicePropertyStreamFormat, scope: kAudioDevicePropertyScopeOutput) != nil {
                 ready = true
-                break
+                tapInput = findTapInput()
+                if tapInput != nil { break }
             }
             usleep(50_000)
         }
         guard ready else { teardown(); throw TapError.notReady("the aggregate device did not become ready within 1 s") }
+        // Guessing here could play the device's microphone, so an unknown layout is refused.
+        guard let tapInput else { teardown(); throw TapError.notReady("the app's audio could not be told apart from the output device's own inputs") }
 
         // Only Float32 PCM is rendered; anything else is refused so the fail safe restores the app
         // instead of a passthrough that would ignore the gain and the mute.
@@ -161,6 +172,8 @@ public final class AppTap {
         sampleRate = HAL.nominalSampleRate(aggregateID) ?? 48_000
         bufferFrames = HAL.bufferFrameSize(aggregateID) ?? 0
         state.pointee.ramp.store(GainMath.rampCoefficient(sampleRate: sampleRate), ordering: .relaxed)
+        let outputChannels = HAL.streamChannels(aggregateID, scope: kAudioDevicePropertyScopeOutput)?.reduce(0, +) ?? 0
+        storeRouting(tapInput, .preferred(HAL.preferredStereoChannels(outputDeviceID), outputChannels: outputChannels))
 
         GainMath.warmUp() // touch the render code once here, so the first IO callback meets no lazy runtime work
 
@@ -168,11 +181,38 @@ public final class AppTap {
         let status = AudioDeviceCreateIOProcID(aggregateID, mikserIOProc, UnsafeMutableRawPointer(state), &proc)
         guard status == noErr, let created = proc else { teardown(); throw TapError.coreAudio(status, "creating the IO proc") }
         procID = created
+        // Keeps the device's microphone closed. Best effort: a failure leaves it open but still unread.
+        if tapInput.first > 0 {
+            HAL.switchOffInputStreams(aggregateID, proc: created, first: tapInput.first, of: tapInput.first + tapInput.count)
+        }
         do { try check(AudioDeviceStart(aggregateID, created), "starting the aggregate device") } catch { teardown(); throw error }
         activatedAt = mach_absolute_time()
     }
 
     func invalidate() { teardown() }
+
+    /// The tap's buffers in the aggregate's input list, or nil while the layout does not add up.
+    private func findTapInput() -> GainMath.TapInput? {
+        guard let aggregate = HAL.streamChannels(aggregateID, scope: kAudioDevicePropertyScopeInput),
+              let device = HAL.streamChannels(outputDeviceID, scope: kAudioDevicePropertyScopeInput),
+              let format = HAL.readASBD(tapID, kAudioTapPropertyFormat, scope: kAudioObjectPropertyScopeGlobal) else { return nil }
+        return GainMath.tapInput(aggregate: aggregate, device: device, tapChannels: Int(format.mChannelsPerFrame),
+                                 tapInterleaved: (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0)
+    }
+
+    private func storeRouting(_ tapInput: GainMath.TapInput, _ pair: GainMath.StereoPair) {
+        state.pointee.tapFirst.store(tapInput.first, ordering: .relaxed)
+        state.pointee.tapCount.store(tapInput.count, ordering: .relaxed)
+        state.pointee.leftChannel.store(pair.left, ordering: .relaxed)
+        state.pointee.rightChannel.store(pair.right, ordering: .relaxed)
+    }
+
+    /// Test hook: one IO callback with the given routing; nil leaves the routing as it is before activation.
+    public func _renderForTesting(input: UnsafeMutableAudioBufferListPointer, output: UnsafeMutableAudioBufferListPointer,
+                                  tapInput: GainMath.TapInput?, pair: GainMath.StereoPair) {
+        if let tapInput { storeRouting(tapInput, pair) }
+        Self.render(input: input.unsafePointer, output: output.unsafeMutablePointer, state: state)
+    }
 
     /// HAL-required order: stop → destroy IO proc → destroy aggregate → destroy tap.
     private func teardown() {
@@ -208,7 +248,11 @@ public final class AppTap {
         let r = GainMath.mixLists(input: inList, output: outList,
                                   gain: state.pointee.current.load(ordering: .relaxed),
                                   target: state.pointee.target.load(ordering: .relaxed),
-                                  ramp: state.pointee.ramp.load(ordering: .relaxed))
+                                  ramp: state.pointee.ramp.load(ordering: .relaxed),
+                                  tap: GainMath.TapInput(first: state.pointee.tapFirst.load(ordering: .relaxed),
+                                                         count: state.pointee.tapCount.load(ordering: .relaxed)),
+                                  pair: GainMath.StereoPair(left: state.pointee.leftChannel.load(ordering: .relaxed),
+                                                            right: state.pointee.rightChannel.load(ordering: .relaxed)))
         state.pointee.current.store(r.gain, ordering: .relaxed)
         state.pointee.peakIn.store(r.peakIn, ordering: .relaxed)
         state.pointee.peakOut.store(r.peakOut, ordering: .relaxed)

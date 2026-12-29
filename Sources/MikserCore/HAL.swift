@@ -74,6 +74,50 @@ public enum HAL {
     public static func isAlive(_ device: AudioObjectID) -> Bool { (readUInt32(device, kAudioDevicePropertyDeviceIsAlive) ?? 0) != 0 }
     public static func tapList() -> [AudioObjectID] { readObjectIDs(system, kAudioHardwarePropertyTapList) ?? [] }
 
+    /// Channels per buffer of the lists an IO proc receives in this direction; empty when the device
+    /// has no such streams, nil when it cannot be read.
+    public static func streamChannels(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> [Int]? {
+        var addr = address(kAudioDevicePropertyStreamConfiguration, scope: scope)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr else { return nil }
+        let bytes = max(Int(size), MemoryLayout<AudioBufferList>.size)
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: bytes)
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw) == noErr else { return nil }
+        return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).map { Int($0.mNumberChannels) }
+    }
+
+    /// The one-based output channels the device plays stereo on; nil when it does not say.
+    public static func preferredStereoChannels(_ device: AudioObjectID) -> (left: UInt32, right: UInt32)? {
+        var addr = address(kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioDevicePropertyScopeOutput)
+        var channels: [UInt32] = [0, 0]
+        var size = UInt32(2 * MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &channels) == noErr,
+              size == UInt32(2 * MemoryLayout<UInt32>.size) else { return nil }
+        return (channels[0], channels[1])
+    }
+
+    /// Switches the first `count` input streams off for one IO proc, so the device does not open them.
+    /// The proc still gets a buffer for each, without data. Refused unless the device has `total` streams.
+    @discardableResult
+    public static func switchOffInputStreams(_ device: AudioObjectID, proc: AudioDeviceIOProcID, first count: Int, of total: Int) -> OSStatus {
+        typealias Usage = AudioHardwareIOProcStreamUsage
+        let flags = MemoryLayout<Usage>.offset(of: \Usage.mStreamIsOn)!
+        let flag = MemoryLayout<UInt32>.size
+        var addr = address(kAudioDevicePropertyIOProcStreamUsage, scope: kAudioDevicePropertyScopeInput)
+        var size: UInt32 = 0
+        let sized = AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size)
+        guard sized == noErr else { return sized }
+        guard count >= 0, count <= total, Int(size) == flags + total * flag else { return kAudioHardwareBadPropertySizeError }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: max(Int(size), MemoryLayout<Usage>.size), alignment: MemoryLayout<Usage>.alignment)
+        defer { raw.deallocate() }
+        raw.storeBytes(of: unsafeBitCast(proc, to: UnsafeMutableRawPointer.self), as: UnsafeMutableRawPointer.self)
+        raw.storeBytes(of: UInt32(total), toByteOffset: MemoryLayout<Usage>.offset(of: \Usage.mNumberStreams)!, as: UInt32.self)
+        for i in 0..<total { raw.storeBytes(of: i < count ? 0 : 1, toByteOffset: flags + i * flag, as: UInt32.self) }
+        return AudioObjectSetPropertyData(device, &addr, 0, nil, size, raw)
+    }
+
     public struct OutputDevice { public let id: AudioObjectID; public let uid: String; public let name: String }
 
     /// Every device with at least one output stream, in HAL order.
