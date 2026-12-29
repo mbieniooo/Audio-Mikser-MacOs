@@ -109,5 +109,6 @@ gainSuite(h)
 settingsSuite(h)
 modelSuite(h)
 reviewFixSuite(h)
+hardeningSuite(h)
 
 h.finish()

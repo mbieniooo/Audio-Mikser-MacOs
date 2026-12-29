@@ -5,7 +5,9 @@ import MikserCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let model = MixerModel()
+    #if DEBUG
     private var control: ControlChannel?
+    #endif
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private var clickMonitor: Any?
@@ -32,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         model.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.prepareContent() }
+        #if DEBUG
         let channel = ControlChannel(model: model)
         channel.onQuit = { NSApp.terminate(nil) }
         channel.popoverHandler = { [weak self] open in
@@ -45,11 +48,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         channel.install()
         control = channel
+        #endif
         NSLog("Mikser started (running=\(model.isRunning) error=\(model.startError ?? "none"))")
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
         control?.remove()
+        #endif
         model.stop()
     }
 
@@ -90,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.performClose(nil)
     }
 
+    #if DEBUG
     /// Captures the popover content in light and dark appearance (verification only). The SwiftUI view
     /// draws an opaque window background while `snapshotBackground` is set, so the PNG is readable alone.
     private func snapshotPopover(into dir: URL, completion: @escaping ([String]) -> Void) {
@@ -118,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
     }
+
+    #endif
 
     func popoverDidShow(_ notification: Notification) {
         let ms = (CFAbsoluteTimeGetCurrent() - openRequestedAt) * 1000

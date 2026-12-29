@@ -31,7 +31,15 @@ if [[ -n "${MIKSER_VERSION:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $MIKSER_VERSION" "$APP/Contents/Info.plist"
 fi
 
-codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" --timestamp=none "$APP"
+codesign --force --options runtime --sign "$IDENTITY" --identifier "$BUNDLE_ID" --timestamp=none "$APP"
 codesign --verify --deep --strict "$APP"
+if ! SIGNATURE_DETAILS="$(codesign -d --verbose=2 "$APP" 2>&1)"; then
+  echo "error: could not inspect app signature for hardened runtime" >&2
+  exit 1
+fi
+if ! grep -Eq 'flags=.*[(,]runtime[,)]' <<<"$SIGNATURE_DETAILS"; then
+  echo "error: app signature does not have the hardened runtime flag" >&2
+  exit 1
+fi
 codesign -dv --verbose=2 "$APP" 2>&1 | grep -E "^(Identifier|Authority|Signature|TeamIdentifier)" || true
 echo "built $APP ($CONFIG)"

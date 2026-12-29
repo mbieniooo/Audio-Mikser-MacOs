@@ -29,7 +29,7 @@ while Date() < deadline, !replied {
 DistributedNotificationCenter.default().removeObserver(observer)
 
 guard replied, let data = try? Data(contentsOf: replyURL), let text = String(data: data, encoding: .utf8) else {
-    print("{\"ok\": false, \"message\": \"no reply from Mikser within 4 s (is it running?)\"}")
+    print("{\"ok\": false, \"message\": \"no reply from Mikser within 4 s (is it running? The control channel exists only in a debug build: scripts/install.sh --debug)\"}")
     exit(1)
 }
 print(text)

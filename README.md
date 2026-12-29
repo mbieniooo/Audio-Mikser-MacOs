@@ -23,9 +23,11 @@ permission prompt again and setting levels again.
 scripts/make-cert.sh     # once: creates the local "Mikser Dev" signing identity
 scripts/build.sh         # swift build -c release → build/Mikser.app, signed
 scripts/install.sh       # build + replace /Applications/Mikser.app + launch
-swift run mikser-selftest   # 109 checks; --live-registry and --taps are live probes
+swift run mikser-selftest   # self-tests; --live-registry and --taps are live probes
 scripts/measure.sh 60 2 idle   # CPU/RSS samples of the running app
 ```
+
+The build script signs the app with the hardened runtime.
 
 Things macOS asks for once:
 
@@ -43,6 +45,8 @@ waveform when the app is playing. Levels persist per app. Footer: launch at logi
 (tears down and rebuilds every scaled path), Quit (restores every app instantly).
 
 ## Control channel (verification)
+
+The control channel is compiled only into debug builds; run `scripts/install.sh --debug` to install one.
 
 `scripts/mikserctl ping | set <app> <0…1> | mute <app> | unmute <app> | reset | stats | dump | quit |
 output list | output set <name> | login on|off|status | popover open|close | snapshot`. Replies are
@@ -65,10 +69,10 @@ JSON (also written to `~/Library/Application Support/Mikser/reply.json`).
   first 20–150 ms of a new sound can be lost (longest on Bluetooth). Music and video do not notice.
 - When a path is rebuilt (output change, helper change, reset), the old one fades out while the new
   one fades in, so a muted app stays silent and a scaled one keeps its level.
-- The control channel is local and unauthenticated: any process running as you can drive it. It
-  grants nothing such a process could not do already, except muting a specific app.
+- The local, unauthenticated control channel is compiled only into debug builds; install one with
+  `scripts/install.sh --debug`. Any process running as you can drive it.
 - `mikser-selftest --taps` sees only what other processes see; Mikser's taps and aggregate devices
-  are private, so it reports none while `mikserctl stats` reports them.
+  are private, so it reports none while `mikserctl stats` reports them in a debug build.
 
 ## License
 

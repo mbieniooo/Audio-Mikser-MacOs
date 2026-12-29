@@ -47,7 +47,7 @@ CNF
     openssl pkcs12 -export -legacy -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/mikser.p12" \
        -passout "pass:$PASS" -name "$NAME" >/dev/null 2>&1
   fi
-  security import "$TMP/mikser.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+  security import "$TMP/mikser.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign >/dev/null
   echo "imported the key and certificate into the login keychain"
 fi
 
